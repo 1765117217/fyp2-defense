@@ -52,7 +52,7 @@ button{border:1px solid var(--line);border-radius:11px;min-height:46px;padding:8
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/><path class="slash" d="M3 3l18 18"/></svg>
           <span id="mic-label">演讲待机中 (已静音)</span>
         </button>
-        <p id="mic-help" class="mic-help" role="status">点按开启英文听题。也可直接输入问题。</p>
+        <p id="mic-help" class="mic-help" role="status">点按开启英文听题并自动搜索本地题库。</p>
         <label class="editor-label" for="question">转写或手动输入</label>
         <textarea class="question" id="question" rows="3" placeholder="e.g. Why did you choose B2 over B3?"></textarea>
         <div class="actions">
@@ -170,7 +170,7 @@ const $ = id => document.getElementById(id);
 const embeddedText = JSON.parse($('bank').textContent);
 const prefix = 'fyp2-defence-v1:';
 const defaults = {
-  gemini: {model:'gemini-2.5-flash', key:''},
+  gemini: {model:'gemini-3.5-flash-lite', key:''},
   compatible: {model:'deepseek-chat', key:'', endpoint:'https://api.deepseek.com/v1'}
 };
 function loadLocal(name) {
@@ -190,6 +190,7 @@ const configs = {
   gemini: {...defaults.gemini, ...initialApi.gemini},
   compatible: {...defaults.compatible, ...initialApi.compatible}
 };
+if (/^(models\/)?gemini-2\.5-flash$/.test(configs.gemini.model)) configs.gemini.model = defaults.gemini.model;
 let provider = initialApi.provider === 'compatible' ? 'compatible' : 'gemini';
 let bankText = loadLocal('bank') ?? embeddedText;
 let items;
@@ -304,7 +305,7 @@ function buildRequest(kind, config, text) {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(config.model.replace(/^models\//,'')) + ':generateContent';
     return {url, headers:{'x-goog-api-key':config.key}, body:{
       systemInstruction:{parts:[{text:systemPrompt}]}, contents:[{role:'user',parts:[{text:input}]}],
-      generationConfig:{temperature:0.1,responseMimeType:'application/json',maxOutputTokens:4096}
+      generationConfig:{responseMimeType:'application/json',maxOutputTokens:4096}
     }};
   }
   return {url:compatibleUrl(config.endpoint),headers:{Authorization:'Bearer ' + config.key},body:{
@@ -355,7 +356,16 @@ async function generate(automatic = false) {
     const spec = buildRequest(kind,config,text);
     const response = await fetch(spec.url,{method:'POST', headers:{'Content-Type':'application/json', ...spec.headers},
       body:JSON.stringify(spec.body), signal:controller.signal, redirect:'error', credentials:'omit'});
-    if (!response.ok) throw new Error('接口返回 HTTP ' + response.status + '。请检查 Key、模型和接口配置。');
+    if (!response.ok) {
+      const hint = {
+        400:'请检查 Key 和模型设置。',
+        401:'API Key 未通过验证。',
+        403:'请检查 Key、项目权限和学校账号的 API 使用权限。',
+        404:'请检查模型名称和该项目的模型访问权限。',
+        429:'请求频率或 API 用量达到限制。请到所用项目的额度页面检查。'
+      }[response.status] ?? '请稍后重试。';
+      throw new Error('接口返回 HTTP ' + response.status + '。' + hint + ' 本地题卡可继续使用。');
+    }
     const payload = await response.json();
     const reply = kind === 'gemini'
       ? payload.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text ?? '').join('')
@@ -381,7 +391,9 @@ async function generate(automatic = false) {
 function paintMic(message) {
   $('mic').setAttribute('aria-pressed',String(listening));
   $('mic-label').textContent = listening ? 'Q&A 听题中 (Listening)' : '演讲待机中 (已静音)';
-  $('mic-help').textContent = message ?? (listening ? '正在识别英文。停顿 2.5 秒自动生成，可手动修正转写。' : '点按开启英文听题。也可直接输入问题。');
+  $('mic-help').textContent = message ?? (listening
+    ? '正在转写英文并自动搜索。配置 API Key 后，停顿 2.5 秒触发语义匹配。'
+    : '点按开启英文听题并自动搜索。也可直接输入问题。');
 }
 function mute(message) {
   listening = false;
