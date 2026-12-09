@@ -12,6 +12,7 @@
 h1,h2,h3,p{margin-top:0}h1{font-size:clamp(2.2rem,5vw,4.15rem);letter-spacing:-.065em;line-height:1.06;margin-bottom:9px}h2{font-size:1.13rem;margin-bottom:0}h3{line-height:1.35}.topic{margin-bottom:24px;color:var(--muted);font-size:clamp(.92rem,1.8vw,1.1rem)}.layout{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:20px;align-items:start}.panel,.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}.panel{padding:clamp(16px,2.5vw,27px)}.section-head{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:16px}.micro{font-size:.85rem;color:var(--muted)}.list{display:grid;gap:12px}.card{padding:18px 20px;overflow-wrap:anywhere}.card h3{font-size:1.08rem;margin:9px 0 11px;color:#e0e8eb}.meta{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:.8rem}.id{color:var(--mint);font-weight:800;letter-spacing:.035em}.en{font-size:clamp(1.12rem,2vw,1.4rem);line-height:1.4;font-weight:750;margin:0 0 8px}.zh{font-size:1rem;color:var(--muted);margin:0}.empty{color:var(--muted);border:1px dashed var(--line);padding:20px;border-radius:14px;margin:0}.result{margin-top:16px}.pair+.pair{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}.result-source{margin-top:11px}.result-source div+div{margin-top:5px}
 button{border:1px solid var(--line);border-radius:11px;min-height:46px;padding:8px 15px;font-weight:700;background:#232d32;color:var(--white)}button:hover{filter:brightness(1.13)}button:disabled{opacity:.55;cursor:default}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--mint);outline-offset:3px}.mic{display:flex;width:100%;align-items:center;justify-content:center;gap:11px;min-height:84px;margin-bottom:9px;background:#242d32;font-size:clamp(1.05rem,2.5vw,1.5rem);border-color:#536167}.mic[aria-pressed=true]{color:var(--mint);background:var(--green);border-color:#75d5af}.mic svg{width:25px;height:25px;flex:none}.mic .slash{display:block}.mic[aria-pressed=true] .slash{display:none}.mic-help{min-height:2.65em;margin:0 0 12px;color:var(--muted);font-size:.85rem}.editor-label{display:block;font-weight:700;margin-bottom:6px}.question{min-height:116px;font-size:1.16rem}.actions{display:flex;gap:9px;margin-top:10px;flex-wrap:wrap}.primary{background:var(--mint);border-color:var(--mint);color:#10241c;flex:1}.notice{color:var(--amber);margin:9px 0 0}.notice:empty{display:none}textarea,input,select{width:100%;background:var(--input);border:1px solid var(--line);border-radius:10px;padding:10px 11px;color:var(--white)}textarea{resize:vertical;display:block}::placeholder{color:#8d9ca4}[hidden]{display:none!important}
 @media(max-width:760px){.layout,.settings-body{grid-template-columns:1fr}.mast{min-height:67px}.settings{margin-bottom:23px}.mic{min-height:74px}}
+.auto{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--muted);font-weight:600}.auto input{width:1rem;height:1rem;accent-color:var(--mint)}
 </style>
 </head>
 <body>
@@ -31,7 +32,8 @@ button{border:1px solid var(--line);border-radius:11px;min-height:46px;padding:8
           <label>API Key<input id="key" type="password" autocomplete="off" spellcheck="false"></label>
         </div>
         <div class="actions"><button id="save-api" type="button">保存接口设置</button><button id="forget-key" type="button">清除 Key</button></div>
-        <p class="micro">Key 保存在此浏览器。生成时，问题和题库会发送到所选接口。听题使用浏览器的语音服务。</p>
+        <label class="auto"><input id="auto-ai" type="checkbox" autocomplete="off"> 听题停顿后自动调用 AI</label>
+        <p class="micro">默认只自动搜索本地题库。生成时，问题和题库会发送到所选接口。Key 保存在此浏览器。听题使用浏览器的语音服务。</p>
         <p class="notice" id="settings-status" role="status"></p>
       </div>
       <div>
@@ -56,7 +58,7 @@ button{border:1px solid var(--line);border-radius:11px;min-height:46px;padding:8
         <label class="editor-label" for="question">转写或手动输入</label>
         <textarea class="question" id="question" rows="3" placeholder="e.g. Why did you choose B2 over B3?"></textarea>
         <div class="actions">
-          <button type="button" class="primary" id="generate">立即生成答案</button>
+          <button type="button" class="primary" id="generate">AI 生成答案</button>
           <button type="button" id="clear">清空问题</button>
         </div>
         <p class="notice" id="api-status" role="status"></p>
@@ -200,13 +202,13 @@ let request = null;
 let autoTimer;
 let listening = false;
 let recognition = null;
-let finishing = null;
 let restartTimer;
-let speechEndTimer;
 let speechBase = '';
+let speechOffset = 0;
+let speechResultCount = 0;
 let restartFailures = 0;
 let hadSpeech = false;
-let submittedVoice = false;
+let pendingSpeech = false;
 let editing = false;
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -336,15 +338,11 @@ async function generate(automatic = false) {
   const text = $('question').value.trim();
   if (!text) return;
   const config = readConfig();
-  if (listening) {
-    submittedVoice = true;
-    // Start a fresh recognition buffer for the next question, even if it repeats this one.
-    if (!editing) rotateSpeech();
-  }
   if (!config.key) {
     if (!automatic) $('api-status').textContent = '请在「设置与题库」填写 API Key。本地检索可直接使用。';
     return;
   }
+  if (listening) finishQuestion();
   cancelAnswer();
   $('semantic').hidden = true;
   const controller = new AbortController();
@@ -392,46 +390,45 @@ async function generate(automatic = false) {
 function paintMic(message) {
   $('mic').setAttribute('aria-pressed',String(listening));
   $('mic-label').textContent = listening ? 'Q&A 听题中 (Listening)' : '演讲待机中 (已静音)';
-  $('mic-help').textContent = message ?? (listening
-    ? '正在转写英文并自动搜索。配置 API Key 后，停顿 2.5 秒触发语义匹配。'
-    : '点按开启英文听题并自动搜索。也可直接输入问题。');
+  const activeHelp = $('auto-ai').checked
+    ? '正在转写英文并搜索。停顿 2.5 秒后会尝试调用 AI。'
+    : '正在转写英文并搜索本地题库。停顿 2.5 秒后可直接问下一题。';
+  $('mic-help').textContent = message ?? (listening ? activeHelp : '点按开启英文听题并自动搜索。也可直接输入问题。');
 }
 function mute(message) {
   listening = false;
   clearTimeout(autoTimer);
   clearTimeout(restartTimer);
-  clearTimeout(speechEndTimer);
   const active = recognition;
   recognition = null;
-  finishing = null;
   if (active) active.abort();
   paintMic(message);
 }
 function finishSpeech(session) {
   if (recognition !== session) return;
-  clearTimeout(speechEndTimer);
-  const rotating = finishing === session;
   recognition = null;
-  finishing = null;
-  if (!rotating && !hadSpeech) restartFailures++;
+  if (!hadSpeech) restartFailures++;
   if (restartFailures > 10) {
     mute('语音服务反复停止。若需继续，请再次点按开启。');
     return;
   }
-  restartTimer = setTimeout(startSpeech, rotating ? 0 : 300);
+  paintMic('语音服务已暂停，正在重新连接…');
+  restartTimer = setTimeout(startSpeech,150);
 }
-function rotateSpeech() {
-  if (!recognition || finishing === recognition) return;
-  const session = recognition;
-  finishing = session;
-  // Some browsers fail to emit end after aborting a recognition session.
-  speechEndTimer = setTimeout(() => finishSpeech(session), 750);
-  try { session.abort(); } catch { finishSpeech(session); }
+function finishQuestion() {
+  clearTimeout(autoTimer);
+  // Skip cumulative results from the preceding question without stopping the microphone.
+  speechOffset = speechResultCount;
+  speechBase = '';
+  pendingSpeech = false;
 }
 function queueVoice() {
   clearTimeout(autoTimer);
-  if (!listening || editing || submittedVoice || !$('question').value.trim()) return;
-  autoTimer = setTimeout(() => generate(true),2500);
+  if (!listening || editing || !pendingSpeech || !$('question').value.trim()) return;
+  autoTimer = setTimeout(() => {
+    finishQuestion();
+    if ($('auto-ai').checked) generate(true);
+  },2500);
 }
 function startSpeech() {
   if (!listening || recognition) return;
@@ -440,19 +437,26 @@ function startSpeech() {
   catch { mute('无法启动浏览器语音识别。可以继续手动输入。'); return; }
   recognition = session;
   hadSpeech = false;
-  speechBase = submittedVoice ? '' : $('question').value.trim();
+  speechOffset = 0;
+  speechResultCount = 0;
+  speechBase = pendingSpeech ? $('question').value.trim() : '';
   session.lang = 'en-US';
   session.continuous = true;
   session.interimResults = true;
   session.onstart = () => { if (recognition === session) paintMic(); };
-  session.onspeechstart = () => { if (recognition === session && finishing !== session) clearTimeout(autoTimer); };
-  session.onspeechend = () => { if (recognition === session && finishing !== session && hadSpeech) queueVoice(); };
+  session.onspeechstart = () => { if (recognition === session) clearTimeout(autoTimer); };
+  session.onspeechend = () => { if (recognition === session) queueVoice(); };
   session.onresult = event => {
-    if (recognition !== session || finishing === session || !listening || editing) return;
+    if (recognition !== session || !listening) return;
+    speechResultCount = event.results.length;
+    // Interim entries can shrink or be replaced by final entries.
+    speechOffset = Math.min(speechOffset,speechResultCount);
+    if (editing || speechResultCount <= speechOffset) return;
+    const spoken = Array.from(event.results).slice(speechOffset).map(result => result[0].transcript.trim()).join(' ').trim();
+    if (!spoken) return;
     hadSpeech = true;
     restartFailures = 0;
-    submittedVoice = false;
-    const spoken = Array.from(event.results).map(result => result[0].transcript.trim()).join(' ').trim();
+    pendingSpeech = true;
     const value = [speechBase,spoken].filter(Boolean).join(' ');
     if ($('question').value !== value) {
       $('question').value = value;
@@ -461,7 +465,7 @@ function startSpeech() {
     queueVoice();
   };
   session.onerror = event => {
-    if (recognition !== session || finishing === session || !listening) return;
+    if (recognition !== session || !listening) return;
     if (event.error === 'no-speech' || event.error === 'aborted') return;
     const messages = {
       'not-allowed':'麦克风权限未开启。请检查浏览器权限，或继续手动输入。',
@@ -478,7 +482,7 @@ $('mic').addEventListener('click',() => {
   if (listening) { mute(); return; }
   if (!Recognition) { paintMic('此浏览器不支持英文语音识别。可继续打字检索。'); return; }
   listening = true;
-  submittedVoice = false;
+  pendingSpeech = false;
   editing = false;
   restartFailures = 0;
   paintMic('正在启动麦克风…');
@@ -496,25 +500,22 @@ $('question').addEventListener('blur',() => {
   if (!editing) return;
   editing = false;
   if (listening) {
-    speechBase = $('question').value.trim();
-    rotateSpeech();
+    finishQuestion();
     paintMic();
   }
 });
 $('clear').addEventListener('click',() => {
-  clearTimeout(autoTimer);
+  finishQuestion();
   $('question').value = '';
-  submittedVoice = false;
-  speechBase = '';
   editing = false;
   questionChanged();
   $('semantic').replaceChildren();
   if (listening) {
     restartFailures = 0;
-    paintMic('已清空，正在重新开始听题…');
-    rotateSpeech();
+    paintMic(recognition ? undefined : '已清空，正在重新连接语音服务…');
   } else $('question').focus();
 });
+$('auto-ai').addEventListener('change',() => { if (listening && recognition) paintMic(); });
 $('generate').addEventListener('click',() => generate());
 $('question').addEventListener('keydown',event => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); generate(); }
