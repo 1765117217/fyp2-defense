@@ -202,6 +202,7 @@ let listening = false;
 let recognition = null;
 let finishing = null;
 let restartTimer;
+let speechEndTimer;
 let speechBase = '';
 let restartFailures = 0;
 let hadSpeech = false;
@@ -399,16 +400,33 @@ function mute(message) {
   listening = false;
   clearTimeout(autoTimer);
   clearTimeout(restartTimer);
+  clearTimeout(speechEndTimer);
   const active = recognition;
   recognition = null;
   finishing = null;
   if (active) active.abort();
   paintMic(message);
 }
+function finishSpeech(session) {
+  if (recognition !== session) return;
+  clearTimeout(speechEndTimer);
+  const rotating = finishing === session;
+  recognition = null;
+  finishing = null;
+  if (!rotating && !hadSpeech) restartFailures++;
+  if (restartFailures > 10) {
+    mute('语音服务反复停止。若需继续，请再次点按开启。');
+    return;
+  }
+  restartTimer = setTimeout(startSpeech, rotating ? 0 : 300);
+}
 function rotateSpeech() {
   if (!recognition || finishing === recognition) return;
-  finishing = recognition;
-  recognition.abort();
+  const session = recognition;
+  finishing = session;
+  // Some browsers fail to emit end after aborting a recognition session.
+  speechEndTimer = setTimeout(() => finishSpeech(session), 750);
+  try { session.abort(); } catch { finishSpeech(session); }
 }
 function queueVoice() {
   clearTimeout(autoTimer);
@@ -427,8 +445,8 @@ function startSpeech() {
   session.continuous = true;
   session.interimResults = true;
   session.onstart = () => { if (recognition === session) paintMic(); };
-  session.onspeechstart = () => { if (recognition === session) clearTimeout(autoTimer); };
-  session.onspeechend = () => { if (recognition === session && hadSpeech) queueVoice(); };
+  session.onspeechstart = () => { if (recognition === session && finishing !== session) clearTimeout(autoTimer); };
+  session.onspeechend = () => { if (recognition === session && finishing !== session && hadSpeech) queueVoice(); };
   session.onresult = event => {
     if (recognition !== session || finishing === session || !listening || editing) return;
     hadSpeech = true;
@@ -443,7 +461,7 @@ function startSpeech() {
     queueVoice();
   };
   session.onerror = event => {
-    if (recognition !== session || !listening) return;
+    if (recognition !== session || finishing === session || !listening) return;
     if (event.error === 'no-speech' || event.error === 'aborted') return;
     const messages = {
       'not-allowed':'麦克风权限未开启。请检查浏览器权限，或继续手动输入。',
@@ -453,14 +471,7 @@ function startSpeech() {
     };
     mute(messages[event.error] ?? '语音服务停止。可点按重试或继续手动输入。');
   };
-  session.onend = () => {
-    if (recognition !== session) return;
-    recognition = null;
-    finishing = null;
-    if (!hadSpeech) restartFailures++;
-    if (restartFailures > 10) { mute('语音服务反复停止。若需继续，请再次点按开启。'); return; }
-    restartTimer = setTimeout(startSpeech,300);
-  };
+  session.onend = () => finishSpeech(session);
   try { session.start(); } catch { mute('无法启动浏览器语音识别。可以继续手动输入。'); }
 }
 $('mic').addEventListener('click',() => {
@@ -496,9 +507,13 @@ $('clear').addEventListener('click',() => {
   submittedVoice = false;
   speechBase = '';
   editing = false;
-  rotateSpeech();
   questionChanged();
-  if (!listening) $('question').focus();
+  $('semantic').replaceChildren();
+  if (listening) {
+    restartFailures = 0;
+    paintMic('已清空，正在重新开始听题…');
+    rotateSpeech();
+  } else $('question').focus();
 });
 $('generate').addEventListener('click',() => generate());
 $('question').addEventListener('keydown',event => {
